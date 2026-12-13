@@ -1,112 +1,162 @@
-name: Build Application and Make Release
+name: Build & Publish Arc Launcher Release
 
 on:
   push:
     tags:
-      - "*"
+      - "v*"
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  build_release:
-    name: Build Release
-    uses: $/.github/workflows/build.yml
+  build:
+    name: Build (${{ matrix.artifact-name }})
     permissions:
       contents: read
-      # Required for Azure Trusted Signing
-      id-token: write
-      # Required for vcpkg binary cache
       packages: write
-    with:
-      build-type: Release
-      environment: Release
-    secrets: inherit
 
-  create_release:
-    needs: build_release
-    permissions:
-      contents: write
-    runs-on: ubuntu-slim
-    outputs:
-      upload_url: ${{ steps.create_release.outputs.upload_url }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact-name: Linux
+            qt-version: 6.11.2
+
+          - os: windows-2022
+            artifact-name: Windows-MSVC
+            vcvars-arch: amd64
+            qt-version: 6.11.2
+
+    runs-on: ${{ matrix.os }}
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      ARTIFACT_NAME: ${{ matrix.artifact-name }}-Qt6
+      BUILD_PLATFORM: official
+      BUILD_TYPE: Release
+      CMAKE_PRESET: ci
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
         with:
-          submodules: "true"
-          path: "PrismLauncher-source"
+          submodules: true
+
+      - name: Setup dependencies
+        id: setup-dependencies
+        uses: ./.github/actions/setup-dependencies
+        with:
+          build-type: ${{ env.BUILD_TYPE }}
+          artifact-name: ${{ matrix.artifact-name }}
+          vcvars-arch: ${{ matrix.vcvars-arch }}
+          qt-version: ${{ matrix.qt-version }}
+
+      - name: Configure project
+        run: |
+          cmake --preset "$CMAKE_PRESET" -D VCPKG_HOST_TRIPLET="$VCPKG_TRIPLET" -D VCPKG_TARGET_TRIPLET="$VCPKG_TRIPLET"
+
+      - name: Run build
+        run: |
+          cmake --build --preset "$CMAKE_PRESET" --config "$BUILD_TYPE"
+
+      - name: Run tests
+        run: |
+          ctest --preset "$CMAKE_PRESET" --build-config "$BUILD_TYPE" --output-on-failure
+
+      - name: Get short version
+        id: short-version
+        run: |
+          echo "version=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Package (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        uses: ./.github/actions/package/linux
+        with:
+          version: ${{ steps.short-version.outputs.version }}
+          build-type: ${{ steps.setup-dependencies.outputs.build-type }}
+          artifact-name: ${{ matrix.artifact-name }}
+          qt-version: ${{ steps.setup-dependencies.outputs.qt-version }}
+
+      - name: Package (Windows)
+        if: ${{ runner.os == 'Windows' }}
+        uses: ./.github/actions/package/windows
+        with:
+          version: ${{ steps.short-version.outputs.version }}
+          build-type: ${{ steps.setup-dependencies.outputs.build-type }}
+          artifact-name: ${{ matrix.artifact-name }}
+
+  create_release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+
+    steps:
       - name: Download artifacts
         uses: actions/download-artifact@v8.0.2
-      - name: Grab and store version
+
+      - name: Grab version
         run: |
-          tag_name=$(echo ${{ github.ref }} | grep -oE "[^/]+$")
-          echo "VERSION=$tag_name" >> $GITHUB_ENV
-      - name: Package artifacts properly
+          tag_name="${GITHUB_REF#refs/tags/}"
+          echo "VERSION=${tag_name}" >> "$GITHUB_ENV"
+
+      - name: Package release assets
         run: |
-          mv ${{ github.workspace }}/PrismLauncher-source PrismLauncher-${{ env.VERSION }}
-          mv PrismLauncher-Linux-Qt6-Portable*/PrismLauncher-portable.tar.gz PrismLauncher-Linux-Qt6-Portable-${{ env.VERSION }}.tar.gz
-          mv PrismLauncher-Linux-aarch64-Qt6-Portable*/PrismLauncher-portable.tar.gz PrismLauncher-Linux-aarch64-Qt6-Portable-${{ env.VERSION }}.tar.gz
-          mv PrismLauncher-*.AppImage/PrismLauncher-*-x86_64.AppImage PrismLauncher-Linux-x86_64.AppImage
-          mv PrismLauncher-*.AppImage.zsync/PrismLauncher-*-x86_64.AppImage.zsync PrismLauncher-Linux-x86_64.AppImage.zsync
-          mv PrismLauncher-*.AppImage/PrismLauncher-*-aarch64.AppImage PrismLauncher-Linux-aarch64.AppImage
-          mv PrismLauncher-*.AppImage.zsync/PrismLauncher-*-aarch64.AppImage.zsync PrismLauncher-Linux-aarch64.AppImage.zsync
-          mv PrismLauncher-macOS*/PrismLauncher.zip PrismLauncher-macOS-${{ env.VERSION }}.zip
-          mv PrismLauncher-macOS*/PrismLauncher.dmg PrismLauncher-macOS-${{ env.VERSION }}.dmg
+          set -euo pipefail
+          ls -la
 
-          tar --exclude='.git' -czf PrismLauncher-${{ env.VERSION }}.tar.gz PrismLauncher-${{ env.VERSION }}
+          # Linux AppImage & Portable tarball
+          mv PrismLauncher-Linux-*-x86_64.AppImage/PrismLauncher-Linux-*x86_64.AppImage "ArcLauncher-Linux-x86_64-${VERSION}.AppImage"
+          mv PrismLauncher-Linux-Qt6-Portable-*/PrismLauncher-portable.tar.gz "ArcLauncher-Linux-Portable-${VERSION}.tar.gz"
 
-          for d in PrismLauncher-Windows-MSVC*; do
-            cd "${d}" || continue
-            LEGACY="$(echo -n ${d} | grep -o Legacy || true)"
-            ARM64="$(echo -n ${d} | grep -o arm64 || true)"
-            INST="$(echo -n ${d} | grep -o Setup || true)"
-            PORT="$(echo -n ${d} | grep -o Portable || true)"
-            NAME="PrismLauncher-Windows-MSVC"
-            test -z "${LEGACY}" || NAME="${NAME}-Legacy"
-            test -z "${ARM64}" || NAME="${NAME}-arm64"
-            test -z "${PORT}" || NAME="${NAME}-Portable"
-            test -z "${INST}" || mv PrismLauncher-*.exe ../${NAME}-Setup-${{ env.VERSION }}.exe
-            test -n "${INST}" || zip -r -9 "../${NAME}-${{ env.VERSION }}.zip" *
-            cd ..
-          done
+          # Windows Installer (.exe)
+          mv PrismLauncher-Windows-MSVC-Setup-*/ArcLauncher-Setup.exe "ArcLauncher-Windows-Setup-${VERSION}.exe"
 
-          for d in PrismLauncher-Windows-MinGW-w64*; do
-            cd "${d}" || continue
-            INST="$(echo -n ${d} | grep -o Setup || true)"
-            PORT="$(echo -n ${d} | grep -o Portable || true)"
-            NAME="PrismLauncher-Windows-MinGW-w64"
-            test -z "${PORT}" || NAME="${NAME}-Portable"
-            test -z "${INST}" || mv PrismLauncher-*.exe ../${NAME}-Setup-${{ env.VERSION }}.exe
-            test -n "${INST}" || zip -r -9 "../${NAME}-${{ env.VERSION }}.zip" *
-            cd ..
-          done
+          # Windows Portable (.zip)
+          (
+            cd PrismLauncher-Windows-MSVC-Portable-*
+            zip -r -9 "../ArcLauncher-Windows-Portable-${VERSION}.zip" .
+          )
 
-      - name: Create release
-        id: create_release
+          ls -lh ArcLauncher-*
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3.0.5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ github.ref }}
-          name: Prism Launcher ${{ env.VERSION }}
-          draft: true
+          tag_name: ${{ env.VERSION }}
+          name: Arc Launcher ${{ env.VERSION }}
+          draft: false
           prerelease: false
           fail_on_unmatched_files: true
+          body: |
+            ## Arc Launcher ${{ env.VERSION }}
+
+            **Arc Launcher** is a streamlined Minecraft launcher forked from Prism Launcher with built-in per-instance OS-level sandboxing.
+
+            ### What's New
+            - **Per-Instance OS-Level Sandboxing:** Configure sandboxing directly per instance from the instance window (**Sandboxing** tab under **Mods**), with no administrator privileges required:
+              - **Windows:** Windows AppContainer isolation with per-instance isolated `AppData`, `Home`, and `Temp` folders and configurable path/network restrictions.
+              - **Linux:** Bubblewrap (`bwrap`) user, mount, and PID namespace isolation.
+              - **macOS:** Seatbelt (`sandbox-exec`) filesystem and optional network isolation.
+            - **Arc Launcher Branding & Binaries:** New Arc Launcher icon and `arclauncher` executable naming (`arclauncher.exe` / `arclauncher_filelink.exe`).
+            - **No-Admin Windows Installer & Portable Build:** Per-user Windows installer (`ArcLauncher-Windows-Setup-${{ env.VERSION }}.exe`, installs to `%LOCALAPPDATA%\Programs\ArcLauncher` without UAC prompts) plus a ready-to-run Windows Portable archive (`ArcLauncher-Windows-Portable-${{ env.VERSION }}.zip`).
+            - **Linux Builds:** Universal `x86_64` AppImage (`ArcLauncher-Linux-x86_64-${{ env.VERSION }}.AppImage`) and portable tarball (`ArcLauncher-Linux-Portable-${{ env.VERSION }}.tar.gz`).
+            - **Streamlined Interface:** Removed the News toolbar, startup RSS feed fetches, and the Help toolbar button/menu for a cleaner main window.
+            - **Existing Instance Compatibility:** Keeps compatibility with existing launcher configs and instances.
+
+            ### Downloads
+            - **Windows Installer:** `ArcLauncher-Windows-Setup-${{ env.VERSION }}.exe`
+            - **Windows Portable:** `ArcLauncher-Windows-Portable-${{ env.VERSION }}.zip`
+            - **Linux AppImage (x86_64):** `ArcLauncher-Linux-x86_64-${{ env.VERSION }}.AppImage`
+            - **Linux Portable (x86_64):** `ArcLauncher-Linux-Portable-${{ env.VERSION }}.tar.gz`
           files: |
-            PrismLauncher-Linux-x86_64.AppImage
-            PrismLauncher-Linux-x86_64.AppImage.zsync
-            PrismLauncher-Linux-aarch64.AppImage
-            PrismLauncher-Linux-aarch64.AppImage.zsync
-            PrismLauncher-Linux-Qt6-Portable-${{ env.VERSION }}.tar.gz
-            PrismLauncher-Linux-aarch64-Qt6-Portable-${{ env.VERSION }}.tar.gz
-            PrismLauncher-Windows-MinGW-w64-${{ env.VERSION }}.zip
-            PrismLauncher-Windows-MinGW-w64-Portable-${{ env.VERSION }}.zip
-            PrismLauncher-Windows-MinGW-w64-Setup-${{ env.VERSION }}.exe
-            PrismLauncher-Windows-MSVC-arm64-${{ env.VERSION }}.zip
-            PrismLauncher-Windows-MSVC-arm64-Portable-${{ env.VERSION }}.zip
-            PrismLauncher-Windows-MSVC-arm64-Setup-${{ env.VERSION }}.exe
-            PrismLauncher-Windows-MSVC-${{ env.VERSION }}.zip
-            PrismLauncher-Windows-MSVC-Portable-${{ env.VERSION }}.zip
-            PrismLauncher-Windows-MSVC-Setup-${{ env.VERSION }}.exe
-            PrismLauncher-macOS-${{ env.VERSION }}.zip
-            PrismLauncher-macOS-${{ env.VERSION }}.dmg
-            PrismLauncher-${{ env.VERSION }}.tar.gz
+            ArcLauncher-Windows-Setup-${{ env.VERSION }}.exe
+            ArcLauncher-Windows-Portable-${{ env.VERSION }}.zip
+            ArcLauncher-Linux-x86_64-${{ env.VERSION }}.AppImage
+            ArcLauncher-Linux-Portable-${{ env.VERSION }}.tar.gz

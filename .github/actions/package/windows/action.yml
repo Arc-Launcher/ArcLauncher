@@ -17,13 +17,13 @@ inputs:
     required: false
   azure-client-id:
     description: Client ID for the Azure Signer Application
-    required: true
+    required: false
   azure-tenant-id:
     description: Tenant ID for the Azure Signer Application
-    required: true
+    required: false
   azure-subscription-id:
     description: Subscription ID for the Azure Signer Application
-    required: true
+    required: false
 
 runs:
   using: composite
@@ -157,7 +157,7 @@ runs:
         certificate-profile-name: PrismLauncher
 
         files: |
-          ${{ github.workspace }}\PrismLauncher-Setup.exe
+          ${{ github.workspace }}\ArcLauncher-Setup.exe
 
         # recommended in https://github.com/Azure/artifact-signing-action#timestamping-1
         timestamp-rfc3161: 'http://timestamp.acs.microsoft.com'
@@ -191,4 +191,4 @@ runs:
       uses: actions/upload-artifact@v7.0.2
       with:
         name: PrismLauncher-${{ inputs.artifact-name }}-Setup-${{ inputs.version }}-${{ inputs.build-type }}
-        path: PrismLauncher-Setup.exe
+        path: ArcLauncher-Setup.exe
