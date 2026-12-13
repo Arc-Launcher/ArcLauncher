@@ -1506,6 +1506,21 @@ if(WIN32 OR (DEFINED Launcher_BUILD_FILELINKER AND Launcher_BUILD_FILELINKER))
     if(CMAKE_CXX_LINKER_SUPPORTS_PDB)
         install(FILES $<TARGET_PDB_FILE:${Launcher_Name}_filelink> DESTINATION ${BINARY_DEST_DIR} OPTIONAL)
     endif()
+
+    add_executable("${Launcher_Name}_sandbox" sandbox/windows_sandbox_helper.cpp)
+    target_link_libraries("${Launcher_Name}_sandbox" PRIVATE advapi32 fwpuclnt shell32 ole32)
+    if(DEFINED Launcher_APP_BINARY_NAME)
+        set_target_properties("${Launcher_Name}_sandbox" PROPERTIES OUTPUT_NAME "${Launcher_APP_BINARY_NAME}_sandbox")
+    endif()
+    install(TARGETS "${Launcher_Name}_sandbox"
+        BUNDLE DESTINATION "." COMPONENT Runtime
+        LIBRARY DESTINATION ${LIBRARY_DEST_DIR} COMPONENT Runtime
+        RUNTIME DESTINATION ${BINARY_DEST_DIR} COMPONENT Runtime
+        FRAMEWORK DESTINATION ${FRAMEWORK_DEST_DIR} COMPONENT Runtime
+    )
+    if(CMAKE_CXX_LINKER_SUPPORTS_PDB)
+        install(FILES $<TARGET_PDB_FILE:${Launcher_Name}_sandbox> DESTINATION ${BINARY_DEST_DIR} OPTIONAL)
+    endif()
 endif()
 
 if (UNIX AND APPLE AND Launcher_ENABLE_UPDATER)

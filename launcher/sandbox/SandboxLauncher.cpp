@@ -19,6 +19,7 @@
 #include "SandboxLauncher.h"
 #include "SandboxPathRules.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -136,17 +137,6 @@ void collectValidatedPaths(const SandboxConfig& config,
 
 #ifdef Q_OS_WIN
 
-using DeriveCapabilitySidsFromNameFn = BOOL(WINAPI*)(LPCWSTR CapName,
-                                                     PSID** CapabilityGroupSids,
-                                                     DWORD* CapabilityGroupSidCount,
-                                                     PSID** CapabilitySids,
-                                                     DWORD* CapabilitySidCount);
-
-using NetworkIsolationGetAppContainerConfigFn = DWORD(WINAPI*)(DWORD* pdwNumPublicAppCs,
-                                                               PSID_AND_ATTRIBUTES* appContainerSids);
-using NetworkIsolationSetAppContainerConfigFn = DWORD(WINAPI*)(DWORD dwNumPublicAppCs,
-                                                               PSID_AND_ATTRIBUTES appContainerSids);
-
 DWORD accessRightsForMode(GrantMode mode)
 {
     constexpr DWORD kTraverse = FILE_GENERIC_READ | FILE_TRAVERSE;
@@ -191,10 +181,11 @@ bool setFileAclForSid(PSID sid, const QString& path, GrantMode mode, QString* er
         return false;
     }
 
+    const bool isDir = QFileInfo(path).isDir();
     EXPLICIT_ACCESS_W ea{};
     ea.grfAccessMode = SET_ACCESS;
     ea.grfAccessPermissions = accessRightsForMode(mode);
-    ea.grfInheritance = (mode == GrantMode::Traverse) ? NO_INHERITANCE : (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+    ea.grfInheritance = (mode == GrantMode::Traverse || !isDir) ? NO_INHERITANCE : (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
     ea.Trustee.MultipleTrusteeOperation = NO_MULTIPLE_TRUSTEE;
     ea.Trustee.pMultipleTrustee = nullptr;
     ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
@@ -261,100 +252,19 @@ bool setFileAclForSid(PSID sid, const QString& path, GrantMode mode, QString* er
     return true;
 }
 
-bool grantWinstaWriteAttributes(PSID sid)
+QString findWindowsSandboxHelper()
 {
-    HWINSTA winsta = OpenWindowStationW(L"winsta0", FALSE, READ_CONTROL | WRITE_DAC);
-    if (!winsta) {
-        return false;
-    }
-
-    PACL oldAcl = nullptr;
-    PSECURITY_DESCRIPTOR oldDesc = nullptr;
-    DWORD err = GetSecurityInfo(winsta,
-                                SE_WINDOW_OBJECT,
-                                DACL_SECURITY_INFORMATION,
-                                nullptr,
-                                nullptr,
-                                &oldAcl,
-                                nullptr,
-                                &oldDesc);
-    if (err != ERROR_SUCCESS) {
-        CloseWindowStation(winsta);
-        return false;
-    }
-
-    EXPLICIT_ACCESS_W ea{};
-    ea.grfAccessMode = GRANT_ACCESS;
-    ea.grfAccessPermissions = WINSTA_WRITEATTRIBUTES;
-    ea.grfInheritance = NO_INHERITANCE;
-    ea.Trustee.MultipleTrusteeOperation = NO_MULTIPLE_TRUSTEE;
-    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    ea.Trustee.TrusteeType = TRUSTEE_IS_GROUP;
-    ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(sid);
-
-    PACL newAcl = nullptr;
-    err = SetEntriesInAclW(1, &ea, oldAcl, &newAcl);
-    if (err == ERROR_SUCCESS && newAcl) {
-        err = SetSecurityInfo(winsta,
-                              SE_WINDOW_OBJECT,
-                              DACL_SECURITY_INFORMATION,
-                              nullptr,
-                              nullptr,
-                              newAcl,
-                              nullptr);
-        LocalFree(newAcl);
-    }
-
-    LocalFree(oldDesc);
-    CloseWindowStation(winsta);
-    return err == ERROR_SUCCESS;
-}
-
-void tryAllowLoopback(PSID appContainerSid)
-{
-    HMODULE fw = LoadLibraryW(L"firewallapi.dll");
-    if (!fw) {
-        return;
-    }
-    auto getFn = reinterpret_cast<NetworkIsolationGetAppContainerConfigFn>(
-        GetProcAddress(fw, "NetworkIsolationGetAppContainerConfig"));
-    auto setFn = reinterpret_cast<NetworkIsolationSetAppContainerConfigFn>(
-        GetProcAddress(fw, "NetworkIsolationSetAppContainerConfig"));
-    if (!getFn || !setFn) {
-        FreeLibrary(fw);
-        return;
-    }
-
-    DWORD count = 0;
-    PSID_AND_ATTRIBUTES existing = nullptr;
-    if (getFn(&count, &existing) == ERROR_SUCCESS) {
-        bool alreadyPresent = false;
-        std::vector<SID_AND_ATTRIBUTES> updated;
-        updated.reserve(count + 1);
-        for (DWORD i = 0; i < count; ++i) {
-            if (EqualSid(existing[i].Sid, appContainerSid)) {
-                alreadyPresent = true;
-            }
-            updated.push_back(existing[i]);
-        }
-        if (!alreadyPresent) {
-            SID_AND_ATTRIBUTES added{};
-            added.Sid = appContainerSid;
-            added.Attributes = 0;
-            updated.push_back(added);
-            setFn(static_cast<DWORD>(updated.size()), updated.data());
-        }
-        HANDLE heap = GetProcessHeap();
-        if (heap && existing) {
-            for (DWORD i = 0; i < count; ++i) {
-                if (existing[i].Sid) {
-                    HeapFree(heap, 0, existing[i].Sid);
-                }
-            }
-            HeapFree(heap, 0, existing);
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        FS::PathCombine(appDir, "arclauncher_sandbox.exe"),
+        FS::PathCombine(appDir, "prismlauncher_sandbox.exe"),
+    };
+    for (const QString& candidate : candidates) {
+        if (QFileInfo::exists(candidate)) {
+            return candidate;
         }
     }
-    FreeLibrary(fw);
+    return {};
 }
 
 #endif  // Q_OS_WIN
@@ -425,7 +335,13 @@ SandboxLauncher::~SandboxLauncher() = default;
 bool SandboxLauncher::isAvailable(QString* reason)
 {
 #ifdef Q_OS_WIN
-    return true;
+    if (!findWindowsSandboxHelper().isEmpty()) {
+        return true;
+    }
+    if (reason) {
+        *reason = QObject::tr("arclauncher_sandbox.exe was not found next to the launcher executable.");
+    }
+    return false;
 #elif defined(Q_OS_MACOS)
     if (QFileInfo::exists("/usr/bin/sandbox-exec")) {
         return true;
@@ -453,7 +369,7 @@ bool SandboxLauncher::isAvailable(QString* reason)
 QString SandboxLauncher::backendName()
 {
 #ifdef Q_OS_WIN
-    return QObject::tr("Windows AppContainer");
+    return QObject::tr("Windows Restricted Token + WFP");
 #elif defined(Q_OS_MACOS)
     return QObject::tr("macOS Seatbelt");
 #elif defined(Q_OS_LINUX)
@@ -466,7 +382,7 @@ QString SandboxLauncher::backendName()
 QString SandboxLauncher::backendDescription()
 {
 #ifdef Q_OS_WIN
-    return QObject::tr("Uses Windows AppContainer isolation with per-instance ACLs and isolated AppData, Home, and Temp folders.");
+    return QObject::tr("Uses a Windows Restricted Token with per-instance ACLs, isolated AppData/Home/Temp folders, and UAC-elevated Windows Filtering Platform (WFP) network blocking.");
 #elif defined(Q_OS_MACOS)
     return QObject::tr("Uses macOS Seatbelt (sandbox-exec) to restrict filesystem and optional network access.");
 #elif defined(Q_OS_LINUX)
@@ -498,66 +414,64 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
     env.insert("INSIDE_ARC_SANDBOX", "1");
 
 #ifdef Q_OS_WIN
+    Q_UNUSED(process);
     m_impl->cleanup();
+
+    const QString helperPath = findWindowsSandboxHelper();
+    if (helperPath.isEmpty()) {
+        errorOut = QObject::tr("arclauncher_sandbox.exe was not found next to the launcher executable.");
+        return false;
+    }
 
     QByteArray idHash = QCryptographicHash::hash(config.instanceId.toUtf8(), QCryptographicHash::Sha1).toHex().left(16);
     QString profileName = QString("ArcLauncher.Sandbox.%1").arg(QString::fromLatin1(idHash));
-    QString profileDesc = QString("Sandbox for Arc Launcher instance %1").arg(config.instanceId);
 
-    std::wstring wName = profileName.toStdWString();
-    std::wstring wDesc = profileDesc.toStdWString();
-
-    HRESULT hr = CreateAppContainerProfile(wName.c_str(), wName.c_str(), wDesc.c_str(), nullptr, 0, &m_impl->appContainerSid);
-    if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
-        hr = DeriveAppContainerSidFromAppContainerName(wName.c_str(), &m_impl->appContainerSid);
+    QString baseLocalAppData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (baseLocalAppData.isEmpty()) {
+        baseLocalAppData = config.instanceRoot;
     }
-    if (FAILED(hr) || !m_impl->appContainerSid) {
-        errorOut = QObject::tr("Failed to create Windows AppContainer profile (HRESULT 0x%1).")
-                       .arg(QString::number(static_cast<quint32>(hr), 16));
-        return false;
-    }
-
-    LPWSTR sidStrPtr = nullptr;
-    if (!ConvertSidToStringSidW(m_impl->appContainerSid, &sidStrPtr) || !sidStrPtr) {
-        errorOut = QObject::tr("Failed to convert AppContainer SID to string.");
-        return false;
-    }
-    std::wstring wSidStr(sidStrPtr);
-    LocalFree(sidStrPtr);
-
-    PWSTR folderPathPtr = nullptr;
-    hr = GetAppContainerFolderPath(wSidStr.c_str(), &folderPathPtr);
-    if (FAILED(hr) || !folderPathPtr) {
-        errorOut = QObject::tr("Failed to query AppContainer folder path (HRESULT 0x%1).")
-                       .arg(QString::number(static_cast<quint32>(hr), 16));
-        return false;
-    }
-    QString appContainerFolder = QString::fromWCharArray(folderPathPtr);
-    CoTaskMemFree(folderPathPtr);
-
-    QString localState = QDir::toNativeSeparators(FS::PathCombine(appContainerFolder, "LocalState"));
-    QString roamingState = QDir::toNativeSeparators(FS::PathCombine(appContainerFolder, "RoamingState"));
-    QString tempState = QDir::toNativeSeparators(FS::PathCombine(appContainerFolder, "TempState"));
+    QString sandboxRoot = QDir::toNativeSeparators(FS::PathCombine(baseLocalAppData, "ArcLauncher", "Sandbox", QString::fromLatin1(idHash)));
+    QString localState = QDir::toNativeSeparators(FS::PathCombine(sandboxRoot, "LocalState"));
+    QString roamingState = QDir::toNativeSeparators(FS::PathCombine(sandboxRoot, "RoamingState"));
+    QString tempState = QDir::toNativeSeparators(FS::PathCombine(sandboxRoot, "TempState"));
     QString sandboxHome = QDir::toNativeSeparators(FS::PathCombine(localState, "Home"));
-    for (const QString& dir : { localState, roamingState, tempState, sandboxHome }) {
+    for (const QString& dir : { sandboxRoot, localState, roamingState, tempState, sandboxHome }) {
         FS::ensureFolderPathExists(dir);
     }
+    readWritePaths.append(sandboxRoot);
+    readWritePaths.removeDuplicates();
 
     env.insert("APPDATA", roamingState);
     env.insert("LOCALAPPDATA", localState);
     env.insert("HOME", sandboxHome);
     env.insert("USERPROFILE", sandboxHome);
-    env.insert("HOMEPATH", sandboxHome);
-    env.insert("HOMEDRIVE", QString());
+    if (sandboxHome.size() >= 2 && sandboxHome[1] == QLatin1Char(':')) {
+        env.insert("HOMEDRIVE", sandboxHome.left(2));
+        env.insert("HOMEPATH", sandboxHome.mid(2));
+    } else {
+        env.insert("HOMEPATH", sandboxHome);
+        env.insert("HOMEDRIVE", QString());
+    }
     env.insert("TEMP", tempState);
     env.insert("TMP", tempState);
     args.prepend("-Duser.home=" + sandboxHome);
 
-    // Collect ancestor traverse directories for all allowed paths
+    std::vector<BYTE> restrictedSidBuf(SECURITY_MAX_SID_SIZE);
+    DWORD restrictedSidLen = static_cast<DWORD>(restrictedSidBuf.size());
+    if (!CreateWellKnownSid(WinRestrictedCodeSid, nullptr, restrictedSidBuf.data(), &restrictedSidLen)) {
+        errorOut = QObject::tr("CreateWellKnownSid(WinRestrictedCodeSid) failed (%1).").arg(GetLastError());
+        return false;
+    }
+    PSID restrictedSid = restrictedSidBuf.data();
+
+    // Collect ancestor traverse directories for all allowed paths (including parent dir of files)
     QSet<QString> traverseDirs;
     auto addAncestors = [&traverseDirs](const QString& path) {
         QFileInfo info(path);
         QDir dir = info.isDir() ? QDir(info.absoluteFilePath()) : info.dir();
+        if (!info.isDir() && !dir.isRoot()) {
+            traverseDirs.insert(dir.absolutePath());
+        }
         while (dir.cdUp()) {
             if (dir.isRoot()) {
                 break;
@@ -577,13 +491,13 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
         }
     }
 
-    // Apply ACLs: Traverse on ancestors, Read on read-only paths, Write on read-write paths
-    // Non-admin users may get ERROR_ACCESS_DENIED on system directories (e.g. C:\Users or C:\Program Files)
-    // which are already readable/traversable by ALL APPLICATION PACKAGES; skip those silently without elevating.
+    // Grant RESTRICTED SID (S-1-5-12) Traverse on ancestors, Read on read-only paths,
+    // and Write + Low Integrity Label on read-write paths. System folders already have
+    // BUILTIN\Users:(RX), so skip ERROR_ACCESS_DENIED silently without elevating.
     for (const QString& p : traverseDirs) {
         QString aclErr;
         bool accessDenied = false;
-        if (!setFileAclForSid(m_impl->appContainerSid, p, GrantMode::Traverse, &aclErr, &accessDenied) && !accessDenied) {
+        if (!setFileAclForSid(restrictedSid, p, GrantMode::Traverse, &aclErr, &accessDenied) && !accessDenied) {
             logMessages.append(QObject::tr("[Sandbox] Warning: could not grant traverse on \"%1\": %2").arg(p, aclErr));
         }
     }
@@ -593,7 +507,7 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
         }
         QString aclErr;
         bool accessDenied = false;
-        if (!setFileAclForSid(m_impl->appContainerSid, p, GrantMode::Read, &aclErr, &accessDenied) && !accessDenied) {
+        if (!setFileAclForSid(restrictedSid, p, GrantMode::Read, &aclErr, &accessDenied) && !accessDenied) {
             logMessages.append(QObject::tr("[Sandbox] Warning: could not grant read access on \"%1\": %2").arg(p, aclErr));
         }
     }
@@ -603,90 +517,21 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
         }
         QString aclErr;
         bool accessDenied = false;
-        if (!setFileAclForSid(m_impl->appContainerSid, p, GrantMode::Write, &aclErr, &accessDenied) && !accessDenied) {
+        if (!setFileAclForSid(restrictedSid, p, GrantMode::Write, &aclErr, &accessDenied) && !accessDenied) {
             logMessages.append(QObject::tr("[Sandbox] Warning: could not grant write access on \"%1\": %2").arg(p, aclErr));
         }
     }
 
-    // Build AppContainer capabilities
-    auto addWellKnownCap = [this](WELL_KNOWN_SID_TYPE sidType) {
-        DWORD size = SECURITY_MAX_SID_SIZE;
-        std::vector<BYTE> buf(size);
-        if (CreateWellKnownSid(sidType, nullptr, buf.data(), &size)) {
-            buf.resize(size);
-            m_impl->wellKnownCapSids.push_back(std::move(buf));
-            SID_AND_ATTRIBUTES sa{};
-            sa.Sid = m_impl->wellKnownCapSids.back().data();
-            sa.Attributes = SE_GROUP_ENABLED;
-            m_impl->capabilities.push_back(sa);
-        }
-    };
-
-    if (config.allowNetwork) {
-        addWellKnownCap(WinCapabilityInternetClientSid);
-        addWellKnownCap(WinCapabilityInternetClientServerSid);
-        addWellKnownCap(WinCapabilityPrivateNetworkClientServerSid);
-        tryAllowLoopback(m_impl->appContainerSid);
+    QStringList wrappedArgs;
+    if (!config.allowNetwork) {
+        wrappedArgs << "--block-network";
     }
+    wrappedArgs << "--" << executable << args;
+    executable = helperPath;
+    args = wrappedArgs;
 
-    // Grant WINSTA_WRITEATTRIBUTES via derived capability so mouse capture (ClipCursor/SetCursorPos) works
-    if (HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll")) {
-        auto deriveFn = reinterpret_cast<DeriveCapabilitySidsFromNameFn>(
-            GetProcAddress(kernelbase, "DeriveCapabilitySidsFromName"));
-        if (deriveFn &&
-            deriveFn(L"arclauncher.grantWinstaWriteAttributesCapability",
-                     &m_impl->derivedGroupSids,
-                     &m_impl->derivedGroupSidCount,
-                     &m_impl->derivedCapSids,
-                     &m_impl->derivedCapSidCount) &&
-            m_impl->derivedCapSidCount > 0 && m_impl->derivedCapSids) {
-            if (grantWinstaWriteAttributes(m_impl->derivedCapSids[0])) {
-                SID_AND_ATTRIBUTES sa{};
-                sa.Sid = m_impl->derivedCapSids[0];
-                sa.Attributes = SE_GROUP_ENABLED;
-                m_impl->capabilities.push_back(sa);
-            }
-        }
-    }
-
-    m_impl->securityCapabilities.AppContainerSid = m_impl->appContainerSid;
-    m_impl->securityCapabilities.CapabilityCount = static_cast<DWORD>(m_impl->capabilities.size());
-    m_impl->securityCapabilities.Capabilities = m_impl->capabilities.empty() ? nullptr : m_impl->capabilities.data();
-    m_impl->securityCapabilities.Reserved = 0;
-
-    SIZE_T attrSize = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
-    m_impl->attrListBuffer.resize(attrSize);
-    m_impl->attrList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(m_impl->attrListBuffer.data());
-
-    if (!InitializeProcThreadAttributeList(m_impl->attrList, 1, 0, &attrSize)) {
-        errorOut = QObject::tr("InitializeProcThreadAttributeList failed (%1).").arg(GetLastError());
-        return false;
-    }
-
-    if (!UpdateProcThreadAttribute(m_impl->attrList,
-                                   0,
-                                   PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                                   &m_impl->securityCapabilities,
-                                   sizeof(SECURITY_CAPABILITIES),
-                                   nullptr,
-                                   nullptr)) {
-        errorOut = QObject::tr("UpdateProcThreadAttribute failed (%1).").arg(GetLastError());
-        return false;
-    }
-
-    Impl* implPtr = m_impl.get();
-    process.setCreateProcessArgumentsModifier([implPtr](QProcess::CreateProcessArguments* cpArgs) {
-        implPtr->startupInfoEx = {};
-        implPtr->startupInfoEx.StartupInfo = *cpArgs->startupInfo;
-        implPtr->startupInfoEx.StartupInfo.cb = sizeof(STARTUPINFOEXW);
-        implPtr->startupInfoEx.lpAttributeList = implPtr->attrList;
-        cpArgs->startupInfo = &implPtr->startupInfoEx.StartupInfo;
-        cpArgs->flags |= EXTENDED_STARTUPINFO_PRESENT;
-    });
-
-    logMessages.append(QObject::tr("[Sandbox] Enabled Windows AppContainer isolation (%1), network: %2")
-                           .arg(profileName, config.allowNetwork ? "allowed" : "blocked"));
+    logMessages.append(QObject::tr("[Sandbox] Enabled Windows Restricted Token isolation (%1) [Network: %2]")
+                           .arg(profileName, config.allowNetwork ? QObject::tr("allowed") : QObject::tr("BLOCKED via WFP")));
     return true;
 
 #elif defined(Q_OS_LINUX)

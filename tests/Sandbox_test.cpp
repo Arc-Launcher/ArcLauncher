@@ -10,6 +10,27 @@
 #include "sandbox/SandboxLauncher.h"
 #include "sandbox/SandboxPathRules.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+namespace {
+bool isTestProcessElevated()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return false;
+    }
+    TOKEN_ELEVATION elevation{};
+    DWORD retLen = 0;
+    bool elevated = false;
+    if (GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &retLen)) {
+        elevated = (elevation.TokenIsElevated != 0);
+    }
+    CloseHandle(token);
+    return elevated;
+}
+}  // namespace
+#endif
+
 class SandboxTest : public QObject {
     Q_OBJECT
 
@@ -65,12 +86,26 @@ class SandboxTest : public QObject {
             f.write("top-secret");
         }
 
+        // Create a nested JAR-like file outside gameRoot and add it to classPath,
+        // mirroring NewLaunch.jar and library JARs whose parent dirs must be traversable
+        QTemporaryDir cpDir;
+        QVERIFY(cpDir.isValid());
+        const QString cpSubDir = FS::PathCombine(cpDir.path(), "jars");
+        FS::ensureFolderPathExists(cpSubDir);
+        const QString cpFile = FS::PathCombine(cpSubDir, "NewLaunch.jar");
+        {
+            QFile f(cpFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("jar-bytes");
+        }
+
         Sandbox::SandboxConfig config;
         config.instanceId = "unit-test-instance";
         config.instanceRoot = instanceRoot;
         config.gameRoot = gameRoot;
         config.nativesPath = nativesDir;
         config.assetsPath = assetsDir;
+        config.classPath = { cpFile };
         config.allowNetwork = false;
 
         LoggedProcess proc;
@@ -78,23 +113,86 @@ class SandboxTest : public QObject {
         QStringList logMessages;
         QString errorOut;
 
+        QString executable;
+        QStringList args;
+        bool usingJava = false;
 #ifdef Q_OS_WIN
-        QString executable = qEnvironmentVariable("COMSPEC", "C:/Windows/System32/cmd.exe");
-        config.javaPath = executable;
-        QStringList args = { "/c", "echo SANDBOX=%INSIDE_MODRINTH_SANDBOX% && echo ok > allowed.txt && (type " +
-                                       QDir::toNativeSeparators(secretFile) + " >nul 2>&1 && echo SECRET_LEAKED || echo SECRET_BLOCKED)" };
+        // Use real Java Path.toRealPath() when available to mirror Fabric Loader's normalizeExistingPath0()
+        QString testJava = QStandardPaths::findExecutable("java");
+        if (testJava.isEmpty()) {
+            const QString bundledJava = QDir::homePath() + "/AppData/Roaming/PrismLauncher/java/java-runtime-delta/bin/java.exe";
+            if (QFileInfo::exists(bundledJava)) {
+                testJava = bundledJava;
+            }
+        }
+        if (!testJava.isEmpty()) {
+            usingJava = true;
+            const QString javaSrc = FS::PathCombine(gameRoot, "CheckRealPath.java");
+            {
+                QFile jf(javaSrc);
+                QVERIFY(jf.open(QIODevice::WriteOnly));
+                jf.write("import java.net.*;\n"
+                         "import java.nio.file.*;\n"
+                         "public class CheckRealPath {\n"
+                         "  public static void main(String[] args) throws Exception {\n"
+                         "    System.out.println(\"SANDBOX=\" + System.getenv(\"INSIDE_MODRINTH_SANDBOX\"));\n"
+                         "    Files.writeString(Path.of(\"allowed.txt\"), \"ok\");\n"
+                         "    Path real = Path.of(args[0]).toRealPath();\n"
+                         "    System.out.println(\"REALPATH=\" + real);\n"
+                         "    System.out.println(\"CP_DIR_OK\");\n"
+                         "    try {\n"
+                         "      Files.readString(Path.of(args[1]));\n"
+                         "      System.out.println(\"SECRET_LEAKED\");\n"
+                         "    } catch (Exception e) {\n"
+                         "      System.out.println(\"SECRET_BLOCKED\");\n"
+                         "    }\n"
+                         "    try (Socket s = new Socket()) {\n"
+                         "      s.connect(new InetSocketAddress(\"1.1.1.1\", 80), 3000);\n"
+                         "      System.out.println(\"NET_ALLOWED\");\n"
+                         "    } catch (Exception e) {\n"
+                         "      System.out.println(\"NET_BLOCKED=\" + e.getClass().getSimpleName() + \": \" + e.getMessage());\n"
+                         "    }\n"
+                         "  }\n"
+                         "}\n");
+            }
+            executable = testJava;
+            config.javaPath = executable;
+            args = { javaSrc, QDir::toNativeSeparators(cpFile), QDir::toNativeSeparators(secretFile) };
+        } else {
+            executable = qEnvironmentVariable("COMSPEC", "C:/Windows/System32/cmd.exe");
+            config.javaPath = executable;
+            args = { "/c", "echo SANDBOX=%INSIDE_MODRINTH_SANDBOX% && echo ok > allowed.txt && (type " +
+                               QDir::toNativeSeparators(cpFile) + " >nul 2>&1 && echo CP_DIR_OK || echo CP_DIR_DENIED) && (type " +
+                               QDir::toNativeSeparators(secretFile) + " >nul 2>&1 && echo SECRET_LEAKED || echo SECRET_BLOCKED)" };
+        }
 #else
-        QString executable = "/bin/sh";
+        executable = "/bin/sh";
         config.javaPath = executable;
-        QStringList args = { "-c", "echo SANDBOX=$INSIDE_MODRINTH_SANDBOX && echo ok > allowed.txt && (cat '" +
-                                       secretFile + "' >/dev/null 2>&1 && echo SECRET_LEAKED || echo SECRET_BLOCKED)" };
+        args = { "-c", "echo SANDBOX=$INSIDE_MODRINTH_SANDBOX && echo ok > allowed.txt && (ls '" +
+                           cpSubDir + "' >/dev/null 2>&1 && echo CP_DIR_OK || echo CP_DIR_DENIED) && (cat '" +
+                           secretFile + "' >/dev/null 2>&1 && echo SECRET_LEAKED || echo SECRET_BLOCKED)" };
 #endif
 
         Sandbox::SandboxLauncher launcher;
         QVERIFY2(launcher.prepareLaunch(config, proc, executable, args, env, logMessages, errorOut), qPrintable(errorOut));
 
-        // Remove the prepended JVM -Duser.home= arg since we're running a shell, not java
-        args.removeIf([](const QString& a) { return a.startsWith("-D"); });
+        bool verifyNetworkBlocked = true;
+#ifdef Q_OS_WIN
+        // Verify prepareLaunch requests kernel WFP network blocking when allowNetwork is false
+        QVERIFY2(args.contains("--block-network"), qPrintable("Expected --block-network in args: " + args.join(' ')));
+        const bool allowUac = qEnvironmentVariableIsSet("ARC_SANDBOX_TEST_ALLOW_UAC");
+        if (!isTestProcessElevated() && !allowUac) {
+            // Non-interactive unprivileged test run: avoid UAC dialog and test filesystem isolation only
+            args.removeAll("--block-network");
+            args.prepend("--no-elevate");
+            verifyNetworkBlocked = false;
+        }
+#endif
+
+        if (!usingJava) {
+            // Remove the prepended JVM -Duser.home= arg since we're running a shell, not java
+            args.removeIf([](const QString& a) { return a.startsWith("-D"); });
+        }
 
         proc.setWorkingDirectory(gameRoot);
         proc.setProcessEnvironment(env);
@@ -106,15 +204,20 @@ class SandboxTest : public QObject {
 
         proc.start(executable, args);
         QVERIFY2(proc.waitForStarted(5000), qPrintable(proc.errorString()));
-        QVERIFY(proc.waitForFinished(10000));
+        QVERIFY(proc.waitForFinished(30000));
         QVERIFY2(proc.exitCode() == 0,
                  qPrintable(QString("exitCode=%1\noutput:\n%2\nlogs:\n%3")
                                 .arg(proc.exitCode())
                                 .arg(capturedOutput, logMessages.join('\n'))));
 
         QVERIFY2(capturedOutput.contains("SANDBOX=1"), qPrintable("Output was: " + capturedOutput));
+        QVERIFY2(capturedOutput.contains("CP_DIR_OK"), qPrintable("Output was: " + capturedOutput));
         QVERIFY2(capturedOutput.contains("SECRET_BLOCKED"), qPrintable("Output was: " + capturedOutput));
         QVERIFY2(!capturedOutput.contains("SECRET_LEAKED"), qPrintable("Output was: " + capturedOutput));
+        if (verifyNetworkBlocked && usingJava) {
+            QVERIFY2(capturedOutput.contains("NET_BLOCKED="), qPrintable("Output was: " + capturedOutput));
+            QVERIFY2(!capturedOutput.contains("NET_ALLOWED"), qPrintable("Output was: " + capturedOutput));
+        }
         QVERIFY(QFileInfo::exists(FS::PathCombine(gameRoot, "allowed.txt")));
     }
 };
