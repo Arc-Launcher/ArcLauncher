@@ -62,3 +62,7 @@ flatbuild
 
 # Snap
 *.snap
+
+# Windows installers & local uploads
+*-Setup.exe
+uploads/

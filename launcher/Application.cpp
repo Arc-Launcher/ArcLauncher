@@ -93,6 +93,7 @@
 #include <QCommandLineParser>
 #include <QDebug>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QIcon>
@@ -642,7 +643,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
     // Initialize application settings
     {
         // Provide a fallback for migration from PolyMC
-        m_settings.reset(new INISettingsObject({ BuildConfig.LAUNCHER_CONFIGFILE, "polymc.cfg", "multimc.cfg" }, this));
+        m_settings.reset(new INISettingsObject({ BuildConfig.LAUNCHER_CONFIGFILE, "prismlauncher.cfg", "polymc.cfg", "multimc.cfg" }, this));
 
         // Theming
         m_settings->registerSetting("IconTheme", QString());
@@ -700,6 +701,8 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
         m_settings->registerSetting("DownloadsDirWatchRecursive", false);
         m_settings->registerSetting("MoveModsFromDownloadsDir", false);
         m_settings->registerSetting("SkinsDir", "skins");
+        m_settings->registerSetting("SkinSidebarVisible", true);
+        m_settings->registerSetting("SkinPreviewBackground", QString());
         m_settings->registerSetting("JavaDir", "java");
         m_settings->registerSetting("TemplateDir", "instance-template");
 
@@ -1087,7 +1090,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
                               "\n"
                               "This likely means that a update attempt failed. Please ensure your installation is in working order before "
                               "proceeding.\n"
-                              "Check the Prism Launcher updater log at: \n"
+                              "Check the Arc Launcher updater log at: \n"
                               "%7\n"
                               "for details on the last update attempt.\n"
                               "\n"
@@ -1127,7 +1130,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
                               "\n"
                               "Please ensure your installation is in working order before "
                               "proceeding.\n"
-                              "Check the Prism Launcher updater log at: \n"
+                              "Check the Arc Launcher updater log at: \n"
                               "%1\n"
                               "for details on the last update attempt.")
                                .arg(updateLogPath);
@@ -1162,7 +1165,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
             auto infoMsg = tr("Update succeeded\n"
                               "\n"
                               "You are now running %1 .\n"
-                              "Check the Prism Launcher updater log at: \n"
+                              "Check the Arc Launcher updater log at: \n"
                               "%2\n"
                               "for details.")
                                .arg(BuildConfig.printableVersionString())
@@ -1536,7 +1539,21 @@ JavaInstallList* Application::javalist()
 
 QIcon Application::logo()
 {
-    return QIcon(":/" + BuildConfig.LAUNCHER_SVGFILENAME);
+    // The launcher branding is shipped as a pre-rendered PNG ladder instead of a single
+    // SVG, so that the same artwork works on every platform and stays crisp at small sizes.
+    static const QIcon icon = [] {
+        const QString stem = QFileInfo(BuildConfig.LAUNCHER_SVGFILENAME).completeBaseName();
+        QIcon result;
+        for (const int size : { 16, 24, 32, 48, 64, 128, 256 }) {
+            const QString path = QStringLiteral(":/%1_%2.png").arg(stem).arg(size);
+            if (QFile::exists(path))
+                result.addFile(path, QSize(size, size));
+        }
+        if (result.isNull())
+            return QIcon(QStringLiteral(":/") + BuildConfig.LAUNCHER_SVGFILENAME);
+        return result;
+    }();
+    return icon;
 }
 
 bool Application::openJsonEditor(const QString& filename)

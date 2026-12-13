@@ -42,6 +42,7 @@
 #include "FileSystem.h"
 #include "launch/LaunchTask.h"
 #include "minecraft/MinecraftInstance.h"
+#include "sandbox/SandboxLauncher.h"
 
 #if defined(Q_OS_LINUX) && defined(ENABLE_GAMEMODE)
 #include "gamemode_client.h"
@@ -67,6 +68,8 @@ LauncherPartLaunch::LauncherPartLaunch(LaunchTask* parent)
     connect(&m_process, &LoggedProcess::log, this, &LauncherPartLaunch::logLines);
     connect(&m_process, &LoggedProcess::stateChanged, this, &LauncherPartLaunch::on_state);
 }
+
+LauncherPartLaunch::~LauncherPartLaunch() = default;
 
 void LauncherPartLaunch::executeTask()
 {
@@ -98,7 +101,7 @@ void LauncherPartLaunch::executeTask()
 
     auto javaPath = FS::ResolveExecutable(instance->settings()->get("JavaPath").toString());
 
-    m_process.setProcessEnvironment(instance->createLaunchEnvironment());
+    auto launchEnv = instance->createLaunchEnvironment();
 
     // make detachable - this will keep the process running even if the object is destroyed
     m_process.setDetachable(true);
@@ -130,8 +133,47 @@ void LauncherPartLaunch::executeTask()
 
     qDebug() << args.join(' ');
 
+    QString executable = javaPath;
+    const bool sandboxEnabled = instance->settings()->get("SandboxEnabled").toBool();
+    if (sandboxEnabled) {
+        Sandbox::SandboxConfig sandboxConfig;
+        sandboxConfig.instanceId = instance->id();
+        sandboxConfig.instanceRoot = instance->instanceRoot();
+        sandboxConfig.gameRoot = instance->gameRoot();
+        sandboxConfig.javaPath = javaPath;
+        sandboxConfig.nativesPath = instance->getNativePath();
+        sandboxConfig.assetsPath = QDir("assets/").absolutePath();
+        sandboxConfig.classPath = classPath;
+        sandboxConfig.allowNetwork = instance->settings()->get("SandboxAllowNetwork").toBool();
+        sandboxConfig.extraReadOnlyPaths =
+            instance->settings()->get("SandboxReadOnlyPaths").toString().split('\n', Qt::SkipEmptyParts);
+        sandboxConfig.extraReadWritePaths =
+            instance->settings()->get("SandboxReadWritePaths").toString().split('\n', Qt::SkipEmptyParts);
+
+        m_sandbox = std::make_unique<Sandbox::SandboxLauncher>();
+        QStringList sandboxLogs;
+        QString sandboxError;
+        if (!m_sandbox->prepareLaunch(sandboxConfig, m_process, executable, args, launchEnv, sandboxLogs, sandboxError)) {
+            for (const QString& line : sandboxLogs) {
+                emit logLine(line, MessageLevel::Launcher);
+            }
+            emit logLine(tr("Failed to initialize sandbox: %1").arg(sandboxError), MessageLevel::Fatal);
+            emitFailed(tr("Failed to initialize sandbox: %1").arg(sandboxError));
+            return;
+        }
+        for (const QString& line : sandboxLogs) {
+            emit logLine(line, MessageLevel::Launcher);
+        }
+    }
+
+    m_process.setProcessEnvironment(launchEnv);
+
     QString wrapperCommandStr = instance->getWrapperCommand().trimmed();
-    if (!wrapperCommandStr.isEmpty()) {
+    if (!wrapperCommandStr.isEmpty() && sandboxEnabled) {
+        emit logLine(tr("[Sandbox] Wrapper command \"%1\" is skipped while sandboxing is enabled.\n").arg(wrapperCommandStr),
+                     MessageLevel::Warning);
+        m_process.start(executable, args);
+    } else if (!wrapperCommandStr.isEmpty()) {
         auto wrapperArgs = m_parent->substituteVariables(wrapperCommandStr);
         auto wrapperCommand = wrapperArgs.takeFirst();
         auto realWrapperCommand = QStandardPaths::findExecutable(wrapperCommand);
@@ -142,10 +184,10 @@ void LauncherPartLaunch::executeTask()
             return;
         }
         emit logLine("Wrapper command is:\n" + wrapperCommandStr + "\n\n", MessageLevel::Launcher);
-        args.prepend(javaPath);
+        args.prepend(executable);
         m_process.start(wrapperCommand, wrapperArgs + args);
     } else {
-        m_process.start(javaPath, args);
+        m_process.start(executable, args);
     }
 
 #if defined(Q_OS_LINUX) && defined(ENABLE_GAMEMODE)

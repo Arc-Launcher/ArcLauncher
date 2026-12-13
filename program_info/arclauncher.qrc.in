@@ -1,0 +1,12 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/">
+        <file>@Launcher_AppID@_16.png</file>
+        <file>@Launcher_AppID@_24.png</file>
+        <file>@Launcher_AppID@_32.png</file>
+        <file>@Launcher_AppID@_48.png</file>
+        <file>@Launcher_AppID@_64.png</file>
+        <file>@Launcher_AppID@_128.png</file>
+        <file>@Launcher_AppID@_256.png</file>
+    </qresource>
+</RCC>

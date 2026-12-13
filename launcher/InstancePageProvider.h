@@ -11,6 +11,7 @@
 #include "ui/pages/instance/NotesPage.h"
 #include "ui/pages/instance/OtherLogsPage.h"
 #include "ui/pages/instance/ResourcePackPage.h"
+#include "ui/pages/instance/SandboxingPage.h"
 #include "ui/pages/instance/ScreenshotsPage.h"
 #include "ui/pages/instance/ServersPage.h"
 #include "ui/pages/instance/ShaderPackPage.h"
@@ -33,6 +34,7 @@ class InstancePageProvider : protected QObject, public BasePageProvider {
         auto modsPage = new ModFolderPage(inst, inst->loaderModList());
         modsPage->setFilter("%1 (*.zip *.jar *.litemod *.nilmod)");
         values.append(modsPage);
+        values.append(new SandboxingPage(inst));
         values.append(new CoreModFolderPage(inst, inst->coreModList()));
         values.append(new NilModFolderPage(inst, inst->nilModList()));
         values.append(new ResourcePackPage(inst, inst->resourcePackList()));

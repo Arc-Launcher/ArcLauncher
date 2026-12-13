@@ -901,6 +901,8 @@ SET(LAUNCHER_SOURCES
     ui/pages/instance/ShaderPackPage.cpp
     ui/pages/instance/ModFolderPage.cpp
     ui/pages/instance/ModFolderPage.h
+    ui/pages/instance/SandboxingPage.cpp
+    ui/pages/instance/SandboxingPage.h
     ui/pages/instance/NotesPage.cpp
     ui/pages/instance/NotesPage.h
     ui/pages/instance/LogPage.cpp
@@ -920,6 +922,12 @@ SET(LAUNCHER_SOURCES
     ui/pages/instance/McResolver.h
     ui/pages/instance/ServerPingTask.cpp
     ui/pages/instance/ServerPingTask.h
+
+    # Sandboxing
+    sandbox/SandboxLauncher.cpp
+    sandbox/SandboxLauncher.h
+    sandbox/SandboxPathRules.cpp
+    sandbox/SandboxPathRules.h
 
     # GUI - global settings pages
     ui/pages/global/AccountListPage.cpp
@@ -1117,6 +1125,8 @@ SET(LAUNCHER_SOURCES
     ui/widgets/ModFilterWidget.h
     ui/widgets/PageContainer.cpp
     ui/widgets/PageContainer.h
+    ui/widgets/SkinSidebarWidget.cpp
+    ui/widgets/SkinSidebarWidget.h
     ui/widgets/PageContainer_p.h
     ui/widgets/ProjectDescriptionPage.h
     ui/widgets/ProjectDescriptionPage.cpp
@@ -1209,6 +1219,12 @@ qt_add_resources(LAUNCHER_RESOURCES
 ######## Windows resource files ########
 if(WIN32)
     set(LAUNCHER_RCS ${CMAKE_CURRENT_BINARY_DIR}/../${Launcher_Branding_WindowsRC})
+
+    # The .rc embeds the .ico and the .manifest at compile time, which CMake cannot infer
+    # from the script itself. Track them explicitly so a changed icon rebuilds the resource.
+    set_source_files_properties(${LAUNCHER_RCS} PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/program_info/${Launcher_APP_BINARY_NAME}.ico;${CMAKE_BINARY_DIR}/program_info/${Launcher_APP_BINARY_NAME}.manifest"
+    )
 endif()
 
 ######## Precompiled Headers ###########
@@ -1313,6 +1329,10 @@ target_link_libraries(Launcher_logic
 )
 if (TARGET ${Launcher_QT_DBUS})
     target_compile_definitions(Launcher_logic PUBLIC WITH_QTDBUS)
+endif()
+
+if(WIN32)
+    target_link_libraries(Launcher_logic userenv advapi32 ole32 user32)
 endif()
 
 if(APPLE)

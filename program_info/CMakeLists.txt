@@ -9,7 +9,7 @@ if(UNIX)
 endif()
 
 set(Launcher_CommonName "PrismLauncher")
-set(Launcher_DisplayName "Prism Launcher")
+set(Launcher_DisplayName "Arc Launcher")
 set(Launcher_AppID "org.prismlauncher.PrismLauncher")
 set(Launcher_Domain "prismlauncher.org")
 set(Launcher_Git "https://github.com/PrismLauncher/PrismLauncher")
@@ -44,6 +44,10 @@ set(Launcher_Authors "MultiMC & Prism Launcher Contributors")
 
 set(Launcher_Portable_File "program_info/portable.txt" PARENT_SCOPE)
 
+# Base name of the Windows installer executable (e.g. ArcLauncher-Setup.exe)
+set(Launcher_InstallerBaseName "ArcLauncher")
+set(Launcher_InstallerBaseName "${Launcher_InstallerBaseName}" PARENT_SCOPE)
+
 configure_file(${Launcher_AppID}.desktop.in ${Launcher_AppID}.desktop)
 configure_file(${Launcher_AppID}.metainfo.xml.in ${Launcher_AppID}.metainfo.xml)
 configure_file(${Launcher_APP_BINARY_NAME}.rc.in ${Launcher_APP_BINARY_NAME}.rc @ONLY)
@@ -51,6 +55,12 @@ configure_file(${Launcher_APP_BINARY_NAME}.qrc.in ${Launcher_APP_BINARY_NAME}.qr
 configure_file(${Launcher_APP_BINARY_NAME}.manifest.in ${Launcher_APP_BINARY_NAME}.manifest @ONLY)
 configure_file(${Launcher_APP_BINARY_NAME}.ico ${Launcher_APP_BINARY_NAME}.ico COPYONLY)
 configure_file(${Launcher_SVGFileName} ${Launcher_SVGFileName} COPYONLY)
+
+# Raster logo sizes bundled into the launcher and picked up by Application::logo()
+set(Launcher_LogoPNG_Sizes 16 24 32 48 64 128 256)
+foreach(size IN LISTS Launcher_LogoPNG_Sizes)
+    configure_file(${Launcher_AppID}_${size}.png ${Launcher_AppID}_${size}.png COPYONLY)
+endforeach()
 configure_file(${Launcher_AppID}.mime.xml ${Launcher_AppID}.xml COPYONLY)
 
 if(MSVC)

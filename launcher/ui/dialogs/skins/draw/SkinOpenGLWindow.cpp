@@ -122,6 +122,7 @@ void SkinOpenGLWindow::initializeGL()
 
     initShaders();
 
+    m_backgroundDirty = false;
     generateBackgroundTexture(32, 32, 1);
 
     QImage skin, cape;
@@ -132,6 +133,10 @@ void SkinOpenGLWindow::initializeGL()
             slim = s->getModel() == SkinModel::SLIM;
             cape = m_parent->capes().value(s->getCapeId(), {});
         }
+    }
+    if (skin.isNull()) {
+        skin = QImage(":/backgrounds/default-steve");
+        slim = false;
     }
 
     m_scene = new opengl::Scene(skin, slim, cape);
@@ -222,6 +227,13 @@ void SkinOpenGLWindow::paintGL()
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+    if (m_backgroundDirty) {
+        m_backgroundDirty = false;
+        delete m_backgroundTexture;
+        m_backgroundTexture = nullptr;
+        generateBackgroundTexture(32, 32, 1);
+    }
+
     m_backgroundProgram->bind();
     renderBackground();
     m_backgroundProgram->release();
@@ -253,11 +265,17 @@ void SkinOpenGLWindow::paintGL()
 
 void SkinOpenGLWindow::updateScene(SkinModel* skin)
 {
-    if (skin && m_scene) {
+    if (!m_scene) {
+        return;
+    }
+    if (skin) {
         m_scene->setMode(skin->getModel() == SkinModel::SLIM);
         m_scene->setSkin(skin->getTexture());
-        update();
+    } else {
+        m_scene->setMode(false);
+        m_scene->setSkin(QImage(":/backgrounds/default-steve"));
     }
+    update();
 }
 void SkinOpenGLWindow::updateCape(const QImage& cape)
 {
@@ -266,6 +284,13 @@ void SkinOpenGLWindow::updateCape(const QImage& cape)
         m_scene->setCape(cape);
         update();
     }
+}
+
+void SkinOpenGLWindow::setBackgroundImage(const QImage& image)
+{
+    m_customBackground = image;
+    m_backgroundDirty = true;
+    update();
 }
 
 QColor calculateContrastingColor(const QColor& color)
@@ -299,6 +324,14 @@ QImage generateChessboardImage(int width, int height, int tileSize, QColor baseC
 
 void SkinOpenGLWindow::generateBackgroundTexture(int width, int height, int tileSize)
 {
+    QImage bg = !m_customBackground.isNull() ? m_customBackground : QImage(":/backgrounds/skin-background");
+    if (!bg.isNull()) {
+        m_backgroundTexture = new QOpenGLTexture(bg.flipped(Qt::Vertical));
+        m_backgroundTexture->setMinificationFilter(QOpenGLTexture::Linear);
+        m_backgroundTexture->setMagnificationFilter(QOpenGLTexture::Linear);
+        m_backgroundTexture->setWrapMode(QOpenGLTexture::ClampToEdge);
+        return;
+    }
     m_backgroundTexture = new QOpenGLTexture(generateChessboardImage(width, height, tileSize, m_baseColor));
     m_backgroundTexture->setMinificationFilter(QOpenGLTexture::Nearest);
     m_backgroundTexture->setMagnificationFilter(QOpenGLTexture::Nearest);

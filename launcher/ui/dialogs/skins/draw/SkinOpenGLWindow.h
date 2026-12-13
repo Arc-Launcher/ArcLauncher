@@ -44,6 +44,7 @@ class SkinOpenGLWindow : public QOpenGLWindow, protected QOpenGLFunctions {
     void updateScene(SkinModel* skin);
     void updateCape(const QImage& cape);
     void setElytraVisible(bool visible);
+    void setBackgroundImage(const QImage& image);
 
     static bool hasOpenGL();
 
@@ -80,6 +81,8 @@ class SkinOpenGLWindow : public QOpenGLWindow, protected QOpenGLFunctions {
 
     opengl::BoxGeometry* m_background = nullptr;
     QOpenGLTexture* m_backgroundTexture = nullptr;
+    QImage m_customBackground;
+    bool m_backgroundDirty = false;
     QColor m_baseColor;
     SkinProvider* m_parent = nullptr;
 };

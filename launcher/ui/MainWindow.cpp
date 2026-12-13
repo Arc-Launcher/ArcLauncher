@@ -72,6 +72,7 @@
 #include <QTextEdit>
 #include <QToolBar>
 #include <QToolButton>
+#include <QVariantAnimation>
 #include <QWidget>
 #include <QWidgetAction>
 #include <memory>
@@ -106,6 +107,7 @@
 #include "ui/dialogs/NewsDialog.h"
 #include "ui/dialogs/ProgressDialog.h"
 #include "ui/dialogs/skins/SkinManageDialog.h"
+#include "ui/widgets/SkinSidebarWidget.h"
 #include "ui/instanceview/InstanceDelegate.h"
 #include "ui/instanceview/InstanceProxyModel.h"
 #include "ui/instanceview/InstanceView.h"
@@ -213,15 +215,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         ui->actionFoldersButton->setMenu(ui->foldersMenu);
         foldersMenuButton->setPopupMode(QToolButton::InstantPopup);
 
-        helpMenuButton = dynamic_cast<QToolButton*>(ui->mainToolBar->widgetForAction(ui->actionHelpButton));
-        ui->actionHelpButton->setMenu(new QMenu(this));
-        ui->actionHelpButton->menu()->addActions(ui->helpMenu->actions());
-        ui->actionHelpButton->menu()->removeAction(ui->actionCheckUpdate);
-        helpMenuButton->setPopupMode(QToolButton::InstantPopup);
-
-        auto accountMenuButton = dynamic_cast<QToolButton*>(ui->mainToolBar->widgetForAction(ui->actionAccountsButton));
-        accountMenuButton->setPopupMode(QToolButton::InstantPopup);
-
         auto* instanceFolderMenu = new QMenu(this);
         instanceFolderMenu->addAction(ui->actionViewInstanceDataFolder);
         instanceFolderMenu->addAction(ui->actionViewInstanceDotMinecraftFolder);
@@ -270,7 +263,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     // add the toolbar toggles to the view menu
     ui->viewMenu->addAction(ui->instanceToolBar->toggleViewAction());
-    ui->viewMenu->addAction(ui->newsToolBar->toggleViewAction());
 
     updateThemeMenu();
     updateMainToolBar();
@@ -298,19 +290,69 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         connect(secretEventFilter, &KonamiCode::triggered, this, &MainWindow::konamiTriggered);
     }
 
-    // Add the news label to the news toolbar.
+    // Right-align fixed-size contents inside shrinking clips so they slide rather than squash.
     {
-        m_newsChecker.reset(new NewsChecker(APPLICATION->network(), BuildConfig.NEWS_RSS_URL));
-        newsLabel = new QToolButton();
-        newsLabel->setIcon(QIcon::fromTheme("news"));
-        newsLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        newsLabel->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        newsLabel->setFocusPolicy(Qt::NoFocus);
-        ui->newsToolBar->insertWidget(ui->actionMoreNews, newsLabel);
+        auto makeClip = [](QWidget* child) {
+            auto* clip = new QWidget;
+            auto* layout = new QHBoxLayout(clip);
+            layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSizeConstraint(QLayout::SetNoConstraint);
+            layout->addWidget(child, 0, Qt::AlignRight);
+            return clip;
+        };
+        auto* account = new QToolButton;
+        account->setDefaultAction(ui->actionAccountsButton);
+        account->setPopupMode(QToolButton::InstantPopup);
+        account->setAutoRaise(true);
+        account->setIconSize(ui->mainToolBar->iconSize());
+        account->setToolButtonStyle(ui->mainToolBar->toolButtonStyle());
+        connect(ui->mainToolBar, &QToolBar::iconSizeChanged, account, &QToolButton::setIconSize);
+        connect(ui->mainToolBar, &QToolBar::toolButtonStyleChanged, account, &QToolButton::setToolButtonStyle);
+        auto* accountClip = makeClip(account);
+        auto* accountSlot = ui->mainToolBar->insertWidget(ui->actionAddInstance, accountClip);
+        auto* separator = ui->mainToolBar->insertSeparator(ui->actionAddInstance);
 
-        connect(newsLabel, &QAbstractButton::clicked, this, &MainWindow::newsButtonClicked);
-        connect(m_newsChecker.get(), &NewsChecker::newsLoaded, this, &MainWindow::updateNewsLabel);
-        updateNewsLabel();
+        auto* restore = new QToolButton(ui->centralWidget);
+        restore->setText(QStringLiteral(">"));
+        restore->setToolTip(tr("Show skins and account switcher"));
+        restore->setAccessibleName(restore->toolTip());
+        restore->setFixedSize(28, 28);
+        ui->horizontalLayout->addWidget(restore, 0, Qt::AlignTop);
+        m_skinSidebar = new SkinSidebarWidget;
+        auto* sidebarClip = makeClip(m_skinSidebar);
+        ui->horizontalLayout->addWidget(sidebarClip);
+
+        auto* slide = new QVariantAnimation(this);
+        slide->setDuration(240);
+        slide->setEasingCurve(QEasingCurve::InOutCubic);
+        slide->setStartValue(0.0);
+        slide->setEndValue(1.0);
+        auto position = [=, this](const QVariant& value) {
+            const double fraction = value.toDouble();
+            const bool open = fraction > 0;
+            restore->setVisible(!open);
+            sidebarClip->setFixedWidth(qRound(m_skinSidebar->minimumWidth() * fraction));
+            sidebarClip->setVisible(open);
+            accountClip->setFixedWidth(qRound(account->sizeHint().width() * fraction));
+            accountSlot->setVisible(open);
+            separator->setVisible(open);
+        };
+        connect(slide, &QVariantAnimation::valueChanged, this, position);
+        connect(ui->actionAccountsButton, &QAction::changed, this, [slide, position] { position(slide->currentValue()); });
+        connect(ui->mainToolBar, &QToolBar::toolButtonStyleChanged, this, [slide, position] { position(slide->currentValue()); });
+        connect(ui->mainToolBar, &QToolBar::iconSizeChanged, this, [slide, position] { position(slide->currentValue()); });
+        connect(m_skinSidebar, &SkinSidebarWidget::collapseRequested, this, [slide] {
+            APPLICATION->settings()->set("SkinSidebarVisible", false);
+            slide->setDirection(QAbstractAnimation::Backward);
+            slide->start();
+        });
+        connect(restore, &QToolButton::clicked, this, [slide] {
+            APPLICATION->settings()->set("SkinSidebarVisible", true);
+            slide->setDirection(QAbstractAnimation::Forward);
+            slide->start();
+        });
+        slide->setCurrentTime(APPLICATION->settings()->get("SkinSidebarVisible").toBool() ? slide->duration() : 0);
+        position(slide->currentValue());
     }
 
     // Create the instance list widget
@@ -389,10 +431,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     statusBar()->addPermanentWidget(m_statusLeft, 1);
     statusBar()->addPermanentWidget(m_statusCenter, 0);
 
-    // Add "manage accounts" button, right align
-    QWidget* spacer = new QWidget();
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    ui->mainToolBar->insertWidget(ui->actionAccountsButton, spacer);
+    // Account menu is positioned at the top-left of mainToolBar.
 
     // Use undocumented property... https://stackoverflow.com/questions/7121718/create-a-scrollbar-in-a-submenu-qt
     ui->accountsMenu->setStyleSheet("QMenu { menu-scrollable: 1; }");
@@ -412,12 +451,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     // TODO: refresh accounts here?
     // auto accounts = APPLICATION->accounts();
-
-    // load the news
-    {
-        m_newsChecker->reloadNews();
-        updateNewsLabel();
-    }
 
     if (APPLICATION->updaterEnabled()) {
         bool updatesAllowed = APPLICATION->updatesAreAllowed();
@@ -473,17 +506,6 @@ void MainWindow::retranslateUi()
     }
 
     m_changeIconButton->setToolTip(ui->actionChangeInstIcon->toolTip());
-
-    // replace the %1 with the launcher display name in some actions
-    if (helpMenuButton->toolTip().contains("%1"))
-        helpMenuButton->setToolTip(helpMenuButton->toolTip().arg(BuildConfig.LAUNCHER_DISPLAYNAME));
-
-    for (auto action : ui->helpMenu->actions()) {
-        if (action->text().contains("%1"))
-            action->setText(action->text().arg(BuildConfig.LAUNCHER_DISPLAYNAME));
-        if (action->toolTip().contains("%1"))
-            action->setToolTip(action->toolTip().arg(BuildConfig.LAUNCHER_DISPLAYNAME));
-    }
 }
 
 MainWindow::~MainWindow() {}
@@ -507,7 +529,6 @@ void MainWindow::lockToolbars(bool state)
 {
     ui->mainToolBar->setMovable(!state);
     ui->instanceToolBar->setMovable(!state);
-    ui->newsToolBar->setMovable(!state);
     APPLICATION->settings()->set("ToolbarsLocked", state);
 }
 
@@ -521,14 +542,12 @@ void MainWindow::konamiTriggered()
         ui->mainToolBar->setStyleSheet("");
         ui->instanceToolBar->setStyleSheet("");
         ui->centralWidget->setStyleSheet("");
-        ui->newsToolBar->setStyleSheet("");
         ui->statusBar->setStyleSheet("");
         qDebug() << "Super Secret Mode DEACTIVATED!";
     } else {
         ui->mainToolBar->setStyleSheet(stylesheet);
         ui->instanceToolBar->setStyleSheet("background-color: qlineargradient(spread:pad, x1:0, y1:0, x2:0, y2:1," + gradient);
         ui->centralWidget->setStyleSheet("background-color: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:1," + gradient);
-        ui->newsToolBar->setStyleSheet(stylesheet);
         ui->statusBar->setStyleSheet(stylesheet);
         qDebug() << "Super Secret Mode ACTIVATED!";
     }
@@ -766,6 +785,10 @@ void MainWindow::defaultAccountChanged()
 
     MinecraftAccountPtr account = APPLICATION->accounts()->defaultAccount();
 
+    if (m_skinSidebar) {
+        m_skinSidebar->setAccount(account);
+    }
+
     // FIXME: this needs adjustment for MSA
     if (account && account->profileName() != "") {
         auto profileLabel = profileInUseFilter(account->displayName(), account->isInUse());
@@ -812,26 +835,6 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* ev)
         }
     }
     return QMainWindow::eventFilter(obj, ev);
-}
-
-void MainWindow::updateNewsLabel()
-{
-    if (m_newsChecker->isLoadingNews()) {
-        newsLabel->setText(tr("Loading news..."));
-        newsLabel->setEnabled(false);
-        ui->actionMoreNews->setVisible(false);
-    } else {
-        QList<NewsEntryPtr> entries = m_newsChecker->getNewsEntries();
-        if (entries.length() > 0) {
-            newsLabel->setText(entries[0]->title);
-            newsLabel->setEnabled(true);
-            ui->actionMoreNews->setVisible(true);
-        } else {
-            newsLabel->setText(tr("No news available."));
-            newsLabel->setEnabled(false);
-            ui->actionMoreNews->setVisible(false);
-        }
-    }
 }
 
 void MainWindow::onCatToggled(bool state)
@@ -963,7 +966,7 @@ void MainWindow::processURLs(QList<QUrl> urls)
                 } else {
                     CustomMessageBox::selectable(
                         this, tr("Error"),
-                        tr("Unsupported Modrinth link.\n\nPrism Launcher currently only supports modpack links such as "
+                        tr("Unsupported Modrinth link.\n\nArc Launcher currently only supports modpack links such as "
                            "modrinth://modpack/fabulously-optimized."),
                         QMessageBox::Critical)
                         ->show();
@@ -1510,21 +1513,6 @@ void MainWindow::on_actionAddToPATH_triggered()
 void MainWindow::on_actionOpenWiki_triggered()
 {
     DesktopServices::openUrl(QUrl(BuildConfig.WIKI_URL));
-}
-
-void MainWindow::on_actionMoreNews_triggered()
-{
-    auto entries = m_newsChecker->getNewsEntries();
-    NewsDialog news_dialog(entries, this);
-    news_dialog.exec();
-}
-
-void MainWindow::newsButtonClicked()
-{
-    auto entries = m_newsChecker->getNewsEntries();
-    NewsDialog news_dialog(entries, this);
-    news_dialog.toggleArticleList();
-    news_dialog.exec();
 }
 
 void MainWindow::onCatChanged(int)

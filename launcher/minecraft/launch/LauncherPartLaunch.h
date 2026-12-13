@@ -18,14 +18,19 @@
 #include <LoggedProcess.h>
 #include <launch/LaunchStep.h>
 #include <minecraft/auth/AuthSession.h>
+#include <memory>
 
 #include "MinecraftTarget.h"
+
+namespace Sandbox {
+class SandboxLauncher;
+}
 
 class LauncherPartLaunch : public LaunchStep {
     Q_OBJECT
    public:
     explicit LauncherPartLaunch(LaunchTask* parent);
-    virtual ~LauncherPartLaunch() = default;
+    virtual ~LauncherPartLaunch();
 
     virtual void executeTask();
     virtual bool abort();
@@ -45,6 +50,7 @@ class LauncherPartLaunch : public LaunchStep {
     AuthSessionPtr m_session;
     QString m_launchScript;
     MinecraftTarget::Ptr m_targetToJoin;
+    std::unique_ptr<Sandbox::SandboxLauncher> m_sandbox;
 
     bool mayProceed = false;
 };

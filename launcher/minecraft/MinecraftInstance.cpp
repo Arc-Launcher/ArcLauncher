@@ -277,6 +277,12 @@ void MinecraftInstance::loadSpecificSettings()
     m_settings->registerSetting("OverrideModDownloadLoaders", false);
     m_settings->registerSetting("ModDownloadLoaders", "[]");
 
+    // Per-instance sandboxing settings
+    m_settings->registerSetting("SandboxEnabled", false);
+    m_settings->registerSetting("SandboxAllowNetwork", true);
+    m_settings->registerSetting("SandboxReadOnlyPaths", "");
+    m_settings->registerSetting("SandboxReadWritePaths", "");
+
     qDebug() << "Instance-type specific settings were loaded!";
 
     setSpecificSettingsLoaded(true);
