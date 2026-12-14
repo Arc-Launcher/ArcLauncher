@@ -66,3 +66,7 @@ flatbuild
 # Windows installers & local uploads
 *-Setup.exe
 uploads/
+
+# Local packaging helpers / artifacts
+NSISPlugins/
+release-artifacts/

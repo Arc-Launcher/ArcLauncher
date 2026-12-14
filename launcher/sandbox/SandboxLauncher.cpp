@@ -37,7 +37,6 @@
 #include <aclapi.h>
 #include <objbase.h>
 #include <sddl.h>
-#include <userenv.h>
 #include <vector>
 #endif
 
@@ -267,6 +266,21 @@ QString findWindowsSandboxHelper()
     return {};
 }
 
+QString findWindowsNetblockAgent()
+{
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = {
+        FS::PathCombine(appDir, "arclauncher_netblock.dll"),
+        FS::PathCombine(appDir, "prismlauncher_netblock.dll"),
+    };
+    for (const QString& candidate : candidates) {
+        if (QFileInfo::exists(candidate)) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
 #endif  // Q_OS_WIN
 
 }  // namespace
@@ -369,7 +383,7 @@ bool SandboxLauncher::isAvailable(QString* reason)
 QString SandboxLauncher::backendName()
 {
 #ifdef Q_OS_WIN
-    return QObject::tr("Windows Restricted Token + WFP");
+    return QObject::tr("Windows Restricted Token");
 #elif defined(Q_OS_MACOS)
     return QObject::tr("macOS Seatbelt");
 #elif defined(Q_OS_LINUX)
@@ -382,7 +396,9 @@ QString SandboxLauncher::backendName()
 QString SandboxLauncher::backendDescription()
 {
 #ifdef Q_OS_WIN
-    return QObject::tr("Uses a Windows Restricted Token with per-instance ACLs, isolated AppData/Home/Temp folders, and UAC-elevated Windows Filtering Platform (WFP) network blocking.");
+    return QObject::tr("Runs the game under a Windows Restricted Token with per-instance ACLs, isolated AppData/Home/Temp "
+                       "folders, and optional outbound network blocking via a native JVM agent. "
+                       "No administrator rights or UAC prompt are required.");
 #elif defined(Q_OS_MACOS)
     return QObject::tr("Uses macOS Seatbelt (sandbox-exec) to restrict filesystem and optional network access.");
 #elif defined(Q_OS_LINUX)
@@ -426,6 +442,17 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
     QByteArray idHash = QCryptographicHash::hash(config.instanceId.toUtf8(), QCryptographicHash::Sha1).toHex().left(16);
     QString profileName = QString("ArcLauncher.Sandbox.%1").arg(QString::fromLatin1(idHash));
 
+    QString netblockAgentPath;
+    if (!config.allowNetwork) {
+        netblockAgentPath = findWindowsNetblockAgent();
+        if (netblockAgentPath.isEmpty()) {
+            errorOut = QObject::tr("arclauncher_netblock.dll was not found next to the launcher executable.");
+            return false;
+        }
+        readOnlyPaths.append(netblockAgentPath);
+        readOnlyPaths.removeDuplicates();
+    }
+
     QString baseLocalAppData = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (baseLocalAppData.isEmpty()) {
         baseLocalAppData = config.instanceRoot;
@@ -455,6 +482,9 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
     env.insert("TEMP", tempState);
     env.insert("TMP", tempState);
     args.prepend("-Duser.home=" + sandboxHome);
+    if (!netblockAgentPath.isEmpty()) {
+        args.prepend("-agentpath:" + QDir::toNativeSeparators(netblockAgentPath));
+    }
 
     std::vector<BYTE> restrictedSidBuf(SECURITY_MAX_SID_SIZE);
     DWORD restrictedSidLen = static_cast<DWORD>(restrictedSidBuf.size());
@@ -491,9 +521,8 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
         }
     }
 
-    // Grant RESTRICTED SID (S-1-5-12) Traverse on ancestors, Read on read-only paths,
-    // and Write + Low Integrity Label on read-write paths. System folders already have
-    // BUILTIN\Users:(RX), so skip ERROR_ACCESS_DENIED silently without elevating.
+    // Grant the RESTRICTED SID Traverse on ancestors, Read on read-only paths,
+    // and Write on read-write paths.
     for (const QString& p : traverseDirs) {
         QString aclErr;
         bool accessDenied = false;
@@ -523,15 +552,14 @@ bool SandboxLauncher::prepareLaunch(const SandboxConfig& config,
     }
 
     QStringList wrappedArgs;
-    if (!config.allowNetwork) {
-        wrappedArgs << "--block-network";
-    }
     wrappedArgs << "--" << executable << args;
     executable = helperPath;
     args = wrappedArgs;
 
-    logMessages.append(QObject::tr("[Sandbox] Enabled Windows Restricted Token isolation (%1) [Network: %2]")
-                           .arg(profileName, config.allowNetwork ? QObject::tr("allowed") : QObject::tr("BLOCKED via WFP")));
+    logMessages.append(QObject::tr("[Sandbox] Enabled Windows sandbox (%1) [Network: %2]")
+                           .arg(profileName,
+                                config.allowNetwork ? QObject::tr("allowed")
+                                                    : QObject::tr("blocked by agent")));
     return true;
 
 #elif defined(Q_OS_LINUX)

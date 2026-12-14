@@ -1260,7 +1260,11 @@ Result<int> PrismUpdaterApp::parseReleasePage(const QByteArray* response)
         TRY_INTO(release.draft, Json::requireBoolean(obj, "draft"))
         TRY_INTO(release.prerelease, Json::requireBoolean(obj, "prerelease"))
         release.body = obj["body"].toString();
-        release.version = Version(release.tag_name);
+        QString versionStr = release.tag_name;
+        if ((versionStr.startsWith('v') || versionStr.startsWith('V')) && versionStr.size() > 1 && versionStr[1].isDigit()) {
+            versionStr.remove(0, 1);
+        }
+        release.version = Version(versionStr);
 
         TRY_INTO(const auto& releaseAssetsObj, Json::requireArray(obj, "assets"))
         for (auto assetJson : releaseAssetsObj) {
