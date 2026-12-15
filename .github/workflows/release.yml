@@ -141,10 +141,12 @@ jobs:
 
             ### What's New
             - **Per-Instance OS-Level Sandboxing:** Configure sandboxing directly per instance from the instance window (**Sandboxing** tab under **Mods**), with no administrator privileges required:
-              - **Windows:** Windows Restricted Token + Low Integrity isolation (`arclauncher_sandbox.exe`) with per-instance isolated `AppData`, `Home`, and `Temp` folders and configurable path/network restrictions.
+              - **Windows:** Windows Restricted Token with per-instance folder ACLs, isolated `AppData`, `Home`, and `Temp` folders, and optional outbound network blocking via the bundled native JVM agent (`arclauncher_sandbox.exe` / `arclauncher_netblock.dll`), with no UAC prompts.
               - **Linux:** Bubblewrap (`bwrap`) user, mount, and PID namespace isolation.
               - **macOS:** Seatbelt (`sandbox-exec`) filesystem and optional network isolation.
-            - **Arc Launcher Branding & Binaries:** New Arc Launcher icon and `arclauncher` executable naming (`arclauncher.exe` / `arclauncher_filelink.exe` / `arclauncher_sandbox.exe`).
+            - **Java 25 Compatibility:** Fixed sandboxed launches crashing on Java 25 when loading `java.security`.
+            - **Built-In GitHub Updater:** The **Update...** action and **Settings → Launcher → Updater** now check [ArcMinecraft/ArcLauncher](https://github.com/ArcMinecraft/ArcLauncher/releases) for updates.
+            - **Arc Launcher Branding & Binaries:** New Arc Launcher icon and `arclauncher` executable naming (`arclauncher.exe` / `arclauncher_filelink.exe` / `arclauncher_sandbox.exe` / `arclauncher_updater.exe`).
             - **No-Admin Windows Installer & Portable Build:** Per-user Windows installer (`ArcLauncher-Windows-Setup-${{ env.VERSION }}.exe`, installs to `%LOCALAPPDATA%\Programs\ArcLauncher` without UAC prompts) plus a ready-to-run Windows Portable archive (`ArcLauncher-Windows-Portable-${{ env.VERSION }}.zip`).
             - **Linux Builds:** Universal `x86_64` AppImage (`ArcLauncher-Linux-x86_64-${{ env.VERSION }}.AppImage`) and portable tarball (`ArcLauncher-Linux-Portable-${{ env.VERSION }}.tar.gz`).
             - **Streamlined Interface:** Removed the News toolbar, startup RSS feed fetches, and the Help toolbar button/menu for a cleaner main window.
