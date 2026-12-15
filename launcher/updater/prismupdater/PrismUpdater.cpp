@@ -322,6 +322,9 @@ PrismUpdaterApp::PrismUpdaterApp(int& argc, char** argv) : QApplication(argc, ar
     m_printOnly = parser.isSet("list");
     auto userVersion = parser.value("install-version");
     if (!userVersion.isEmpty()) {
+        if ((userVersion.startsWith('v') || userVersion.startsWith('V')) && userVersion.size() > 1 && userVersion[1].isDigit()) {
+            userVersion.remove(0, 1);
+        }
         m_userSelectedVersion = Version(userVersion);
     }
     m_selectUI = parser.isSet("select-ui");
