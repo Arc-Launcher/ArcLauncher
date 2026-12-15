@@ -37,7 +37,7 @@
       <item>
        <widget class="QCheckBox" name="allowNetworkCheckBox">
         <property name="text">
-         <string>Allow network access (required for multiplayer, skins, and mod updates)</string>
+         <string>Allow network access</string>
         </property>
         <property name="checked">
          <bool>true</bool>

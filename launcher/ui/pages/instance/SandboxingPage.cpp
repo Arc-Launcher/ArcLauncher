@@ -45,9 +45,7 @@ SandboxingPage::SandboxingPage(MinecraftInstance* inst, QWidget* parent)
     QString unavailableReason;
     const bool available = Sandbox::SandboxLauncher::isAvailable(&unavailableReason);
     if (available) {
-        ui->backendStatusLabel->setText(
-            tr("<b>Backend:</b> %1 — %2")
-                .arg(Sandbox::SandboxLauncher::backendName(), Sandbox::SandboxLauncher::backendDescription()));
+        ui->backendStatusLabel->setVisible(false);
     } else {
         ui->backendStatusLabel->setText(
             tr("<b>Backend unavailable (%1):</b> %2").arg(Sandbox::SandboxLauncher::backendName(), unavailableReason));
